@@ -132,4 +132,41 @@ class VirtualLifeEngineTest {
     assertTrue(res.highlightBn != null)
     assertTrue(res.state.walletTaka >= 0)
   }
+
+  @Test
+  fun pickBestModelSelectsCarbonThenNewestFlashChatModel() {
+    val withCarbonJson = """
+      {
+        "models": [
+          {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+          {"name": "models/gemini-4-carbon-cyber-permissive", "supportedGenerationMethods": ["generateContent"]},
+          {"name": "models/gemini-4-carbon", "supportedGenerationMethods": ["generateContent"]}
+        ]
+      }
+    """.trimIndent()
+    assertEquals("gemini-4-carbon", com.example.agent.GeminiModelResolver.pickBestModelFromListJson(withCarbonJson))
+
+    val flashOnlyJson = """
+      {
+        "models": [
+          {"name": "models/gemini-3.8-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+          {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+          {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]}
+        ]
+      }
+    """.trimIndent()
+    assertEquals("gemini-3.8-flash", com.example.agent.GeminiModelResolver.pickBestModelFromListJson(flashOnlyJson))
+  }
+
+  @Test
+  fun adaptPayloadForCarbonStripsTemperatureAndAddsThinkingConfig() {
+    val raw = """{"contents":[],"generationConfig":{"temperature":0.88,"responseMimeType":"application/json","maxOutputTokens":420}}"""
+    val adapted = com.example.agent.GeminiModelResolver.adaptPayloadForModel("gemini-4-carbon", raw)
+    assertTrue(!adapted.contains("\"temperature\""))
+    assertTrue(adapted.contains("\"thinkingLevel\":\"LOW\""))
+    assertTrue(adapted.contains("\"maxOutputTokens\":2048"))
+
+    val flashUntouched = com.example.agent.GeminiModelResolver.adaptPayloadForModel("gemini-3.8-flash", raw)
+    assertEquals(raw, flashUntouched)
+  }
 }

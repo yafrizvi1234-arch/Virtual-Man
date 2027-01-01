@@ -12,10 +12,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,8 +33,8 @@ sealed class ChatApiResult {
 }
 
 /**
- * Human-like Bengali companion brain powered by Gemini 2.5 Flash using the user's own API key
- * strictly in the `x-goog-api-key` header.
+ * Human-like Bengali companion brain powered by Gemini 4 Carbon (with automatic Flash fallback)
+ * using the user's own API key strictly in the `x-goog-api-key` header.
  * Supports dated memory follow-ups, user corrections, time-of-day mood, and natural 2-bubble replies.
  */
 class ChatPersonaClient {
@@ -63,26 +60,19 @@ class ChatPersonaClient {
     }
 
     val payload = buildRequestJson(userText, imageJpegBytes, memory, virtualLife)
-    val request = Request.Builder()
-      .url(ENDPOINT)
-      .addHeader("x-goog-api-key", apiKey.trim())
-      .addHeader("Content-Type", "application/json")
-      .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-      .build()
 
     try {
-      client.newCall(request).execute().use { response ->
-        val body = response.body?.string().orEmpty()
-        if (!response.isSuccessful) {
-          val msg = when (response.code) {
-            400, 401, 403 -> "API কী-টা ঠিক নেই মনে হচ্ছে ভাই (কোড ${response.code})।"
-            429 -> "একটু দম নিই! লিমিট শেষ হয়েছে মনে হয় (কোড 429)।"
-            else -> "ওহ, এখন কথাটা ঠিক পৌঁছাল না (কোড ${response.code})।"
-          }
-          return@withContext ChatApiResult.Failure(msg, FaceEmotion.SURPRISED)
+      val response = GeminiModelResolver.postGenerateContent(client, apiKey, payload.toString())
+      if (response.code !in 200..299) {
+        val msg = when (response.code) {
+          400, 401, 403 -> "API কী-টা ঠিক নেই মনে হচ্ছে ভাই (কোড ${response.code})।"
+          404 -> "এই API কী-তে Gemini মডেল খুঁজে পাওয়া যাচ্ছে না (কোড 404)। নতুন কী বসিয়ে দেখো তো!"
+          429 -> "একটু দম নিই! লিমিট শেষ হয়েছে মনে হয় (কোড 429)।"
+          else -> "ওহ, এখন কথাটা ঠিক পৌঁছাল না (কোড ${response.code})।"
         }
-        parseReply(body, memory)
+        return@withContext ChatApiResult.Failure(msg, FaceEmotion.SURPRISED)
       }
+      parseReply(response.body, memory)
     } catch (e: IOException) {
       ChatApiResult.Failure("নেট নেই নাকি ভাই? ইন্টারনেটটা একটু দেখো তো!", FaceEmotion.SAD)
     } catch (e: Exception) {
@@ -230,7 +220,9 @@ RESPONSE FORMAT — STRICT JSON ONLY:
 
     val rawText = buildString {
       for (i in 0 until parts.length()) {
-        append(parts.optJSONObject(i)?.optString("text").orEmpty())
+        val part = parts.optJSONObject(i) ?: continue
+        if (part.optBoolean("thought", false)) continue
+        append(part.optString("text").orEmpty())
       }
     }.trim()
 
@@ -240,7 +232,15 @@ RESPONSE FORMAT — STRICT JSON ONLY:
       .removeSuffix("```")
       .trim()
 
-    val obj = JSONObject(cleanJson)
+    val jsonCandidate = if (cleanJson.startsWith("{")) {
+      cleanJson
+    } else {
+      val start = cleanJson.indexOf('{')
+      val end = cleanJson.lastIndexOf('}')
+      if (start >= 0 && end > start) cleanJson.substring(start, end + 1) else cleanJson
+    }
+
+    val obj = JSONObject(jsonCandidate)
     val reply = obj.optString("reply_bn").trim().ifBlank { "হুম… বুঝলাম।" }
     val secondReply = if (obj.has("second_reply_bn") && !obj.isNull("second_reply_bn")) {
       obj.optString("second_reply_bn").trim().takeIf { it.isNotEmpty() }
@@ -276,11 +276,5 @@ RESPONSE FORMAT — STRICT JSON ONLY:
         diaryNoteBn = diaryNote,
       )
     )
-  }
-
-  companion object {
-    private const val ENDPOINT =
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
   }
 }

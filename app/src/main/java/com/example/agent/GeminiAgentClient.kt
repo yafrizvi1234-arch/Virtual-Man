@@ -10,10 +10,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -56,27 +53,19 @@ class GeminiAgentClient {
       recentHistory = recentHistory,
     )
 
-    val request = Request.Builder()
-      .url(ENDPOINT)
-      .addHeader("x-goog-api-key", apiKey.trim())
-      .addHeader("Content-Type", "application/json")
-      .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-      .build()
-
     try {
-      client.newCall(request).execute().use { response ->
-        val bodyString = response.body?.string().orEmpty()
-        if (!response.isSuccessful) {
-          val friendlyError = when (response.code) {
-            400, 401, 403 -> "API কী ঠিক আছে তো ভাই? সার্ভার বলল অনুমতি মেলেনি (কোড ${response.code})।"
-            429 -> "একটু শ্বাস নিই! Gemini-এর লিমিট পার হয়েছে (কোড 429) — কিছুক্ষণ পরে চেষ্টা করো।"
-            in 500..599 -> "Gemini-এর সার্ভারে এখন একটু জ্যাম চলছে (কোড ${response.code})। আবার ট্রাই করো!"
-            else -> "ওহো! যোগাযোগে ঝামেলা হয়েছে (কোড ${response.code})।"
-          }
-          return@withContext GeminiResult.Failure(friendlyError)
+      val response = GeminiModelResolver.postGenerateContent(client, apiKey, payload.toString())
+      if (response.code !in 200..299) {
+        val friendlyError = when (response.code) {
+          400, 401, 403 -> "API কী ঠিক আছে তো ভাই? সার্ভার বলল অনুমতি মেলেনি (কোড ${response.code})।"
+          404 -> "এই API কী-তে কোনো Gemini মডেল পাওয়া যায়নি (কোড 404)।"
+          429 -> "একটু শ্বাস নিই! Gemini-এর লিমিট পার হয়েছে (কোড 429) — কিছুক্ষণ পরে চেষ্টা করো।"
+          in 500..599 -> "Gemini-এর সার্ভারে এখন একটু জ্যাম চলছে (কোড ${response.code})। আবার ট্রাই করো!"
+          else -> "ওহো! যোগাযোগে ঝামেলা হয়েছে (কোড ${response.code})।"
         }
-        parseActionFromResponse(bodyString)
+        return@withContext GeminiResult.Failure(friendlyError)
       }
+      parseActionFromResponse(response.body)
     } catch (e: IOException) {
       GeminiResult.Failure("ইন্টারনেট কানেকশনটা একটু চেক করো তো ভাই! Gemini-এর সাথে কথা বলা গেল না।")
     } catch (e: Exception) {
@@ -215,7 +204,9 @@ Choose the single best NEXT action as JSON.
 
     val rawText = buildString {
       for (i in 0 until parts.length()) {
-        append(parts.optJSONObject(i)?.optString("text").orEmpty())
+        val part = parts.optJSONObject(i) ?: continue
+        if (part.optBoolean("thought", false)) continue
+        append(part.optString("text").orEmpty())
       }
     }.trim()
 
@@ -225,7 +216,15 @@ Choose the single best NEXT action as JSON.
       .removeSuffix("```")
       .trim()
 
-    val obj = JSONObject(cleanJsonText)
+    val jsonCandidate = if (cleanJsonText.startsWith("{")) {
+      cleanJsonText
+    } else {
+      val start = cleanJsonText.indexOf('{')
+      val end = cleanJsonText.lastIndexOf('}')
+      if (start >= 0 && end > start) cleanJsonText.substring(start, end + 1) else cleanJsonText
+    }
+
+    val obj = JSONObject(jsonCandidate)
     val actionType = AgentActionType.fromWire(obj.optString("action"))
 
     val action = AgentAction(
@@ -245,11 +244,5 @@ Choose the single best NEXT action as JSON.
       riskReasonBn = obj.optString("risk_reason_bn", ""),
     )
     return GeminiResult.Success(action)
-  }
-
-  companion object {
-    private const val ENDPOINT =
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
   }
 }
