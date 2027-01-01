@@ -41,7 +41,7 @@ class ChatPersonaClient {
 
   private val client = OkHttpClient.Builder()
     .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(45, TimeUnit.SECONDS)
+    .readTimeout(60, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
     .build()
 
@@ -59,25 +59,58 @@ class ChatPersonaClient {
       )
     }
 
-    val payload = buildRequestJson(userText, imageJpegBytes, memory, virtualLife)
-
     try {
-      val response = GeminiModelResolver.postGenerateContent(client, apiKey, payload.toString())
-      if (response.code !in 200..299) {
-        val msg = when (response.code) {
-          400, 401, 403 -> "API কী-টা ঠিক নেই মনে হচ্ছে ভাই (কোড ${response.code})।"
-          404 -> "এই API কী-তে Gemini মডেল খুঁজে পাওয়া যাচ্ছে না (কোড 404)। নতুন কী বসিয়ে দেখো তো!"
-          429 -> "একটু দম নিই! লিমিট শেষ হয়েছে মনে হয় (কোড 429)।"
-          else -> "ওহ, এখন কথাটা ঠিক পৌঁছাল না (কোড ${response.code})।"
-        }
-        return@withContext ChatApiResult.Failure(msg, FaceEmotion.SURPRISED)
+      val response = GeminiModelResolver.postGenerateContent(client, apiKey) { modelId ->
+        buildRequestJson(
+          userText = userText,
+          imageJpegBytes = imageJpegBytes,
+          memory = memory,
+          virtualLife = virtualLife,
+          forGemini4 = modelId.startsWith("gemini-4"),
+        ).toString()
       }
-      parseReply(response.body, memory)
+      if (response.code !in 200..299) {
+        return@withContext ChatApiResult.Failure(mapHttpFailure(response.code), FaceEmotion.SURPRISED)
+      }
+
+      val parsed = parseReplyOrNull(response.body, memory)
+      if (parsed != null) return@withContext parsed
+
+      if (response.modelId.startsWith("gemini-4")) {
+        val fallbackPayload = buildRequestJson(
+          userText = userText,
+          imageJpegBytes = imageJpegBytes,
+          memory = memory,
+          virtualLife = virtualLife,
+          forGemini4 = false,
+        ).toString()
+        val retryResponse = GeminiModelResolver.postGenerateWithSpecificModel(
+          client = client,
+          apiKey = apiKey,
+          modelId = "gemini-3.8-flash",
+          payloadJson = fallbackPayload,
+        )
+        if (retryResponse.code in 200..299) {
+          val retryParsed = parseReplyOrNull(retryResponse.body, memory)
+          if (retryParsed != null) return@withContext retryParsed
+        } else if (retryResponse.code != 404) {
+          return@withContext ChatApiResult.Failure(mapHttpFailure(retryResponse.code), FaceEmotion.SURPRISED)
+        }
+      }
+
+      ChatApiResult.Failure("উত্তরটা বোঝা গেল না ভাই! আরেকবার বলো তো?", FaceEmotion.SURPRISED)
     } catch (e: IOException) {
       ChatApiResult.Failure("নেট নেই নাকি ভাই? ইন্টারনেটটা একটু দেখো তো!", FaceEmotion.SAD)
     } catch (e: Exception) {
-      ChatApiResult.Failure("উফ, মাথাটা একটু গুলিয়ে গেল! আরেকবার বলো তো?", FaceEmotion.SURPRISED)
+      ChatApiResult.Failure("উফ, মাথাটা একটু গুলিয়ে গেল (${e.javaClass.simpleName})! আরেকবার বলো তো?", FaceEmotion.SURPRISED)
     }
+  }
+
+  private fun mapHttpFailure(code: Int): String = when (code) {
+    400, 401, 403 -> "API কী-টা ঠিক নেই মনে হচ্ছে ভাই (কোড $code)।"
+    404 -> "এই API কী-তে Gemini মডেল খুঁজে পাওয়া যাচ্ছে না (কোড 404)। নতুন কী বসিয়ে দেখো তো!"
+    429 -> "একটু দম নিই! লিমিট শেষ হয়েছে মনে হয় (কোড 429)।"
+    else -> "ওহ, এখন কথাটা ঠিক পৌঁছাল না (কোড $code)।"
   }
 
   private fun buildRequestJson(
@@ -85,6 +118,7 @@ class ChatPersonaClient {
     imageJpegBytes: ByteArray?,
     memory: CompanionMemory,
     virtualLife: VirtualLifeState,
+    forGemini4: Boolean,
   ): JSONObject {
     val today = SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date())
     val timeMood = TimeOfDayMood.current()
@@ -199,24 +233,28 @@ RESPONSE FORMAT — STRICT JSON ONLY:
         JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
       )
       put("contents", contents)
-      put(
-        "generationConfig",
-        JSONObject()
-          .put("temperature", 0.88)
-          .put("responseMimeType", "application/json")
-          .put("maxOutputTokens", 420),
-      )
+      val genConfig = JSONObject().apply {
+        put("responseMimeType", "application/json")
+        if (forGemini4) {
+          put("maxOutputTokens", 8192)
+          put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW"))
+        } else {
+          put("temperature", 0.88)
+          put("maxOutputTokens", 1024)
+        }
+      }
+      put("generationConfig", genConfig)
     }
   }
 
-  private fun parseReply(bodyString: String, prevMemory: CompanionMemory): ChatApiResult {
-    val root = JSONObject(bodyString)
+  private fun parseReplyOrNull(bodyString: String, prevMemory: CompanionMemory): ChatApiResult? {
+    val root = runCatching { JSONObject(bodyString) }.getOrNull() ?: return null
     val candidates = root.optJSONArray("candidates")
       ?: return ChatApiResult.Failure("চুপ করে আছি… কিছু একটা সমস্যা হলো।", FaceEmotion.NEUTRAL)
     val parts = candidates.optJSONObject(0)
       ?.optJSONObject("content")
       ?.optJSONArray("parts")
-      ?: return ChatApiResult.Failure("উত্তরটা বোঝা গেল না ভাই!", FaceEmotion.SURPRISED)
+      ?: return null
 
     val rawText = buildString {
       for (i in 0 until parts.length()) {
@@ -226,21 +264,29 @@ RESPONSE FORMAT — STRICT JSON ONLY:
       }
     }.trim()
 
-    val cleanJson = rawText
-      .removePrefix("```json")
-      .removePrefix("```")
-      .removeSuffix("```")
-      .trim()
+    if (rawText.isBlank()) return null
 
-    val jsonCandidate = if (cleanJson.startsWith("{")) {
-      cleanJson
-    } else {
-      val start = cleanJson.indexOf('{')
-      val end = cleanJson.lastIndexOf('}')
-      if (start >= 0 && end > start) cleanJson.substring(start, end + 1) else cleanJson
+    val jsonCandidate = GeminiModelResolver.extractFirstJsonObject(rawText)
+    val obj = if (jsonCandidate != null) runCatching { JSONObject(jsonCandidate) }.getOrNull() else null
+    if (obj == null) {
+      // If model replied directly with casual Bengali text instead of JSON, still display it cleanly!
+      val cleanPlain = rawText.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+      if (!cleanPlain.startsWith("{") && cleanPlain.length in 2..400) {
+        return ChatApiResult.Success(
+          ChatReplyPayload(
+            replyBn = cleanPlain,
+            secondReplyBn = null,
+            emotion = FaceEmotion.NEUTRAL,
+            grudgeLevel = prevMemory.grudgeLevel,
+            grudgeReasonBn = prevMemory.grudgeReasonBn,
+            newFacts = emptyList(),
+            newCorrections = emptyList(),
+            diaryNoteBn = null,
+          )
+        )
+      }
+      return null
     }
-
-    val obj = JSONObject(jsonCandidate)
     val reply = obj.optString("reply_bn").trim().ifBlank { "হুম… বুঝলাম।" }
     val secondReply = if (obj.has("second_reply_bn") && !obj.isNull("second_reply_bn")) {
       obj.optString("second_reply_bn").trim().takeIf { it.isNotEmpty() }

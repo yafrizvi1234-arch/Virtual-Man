@@ -164,9 +164,23 @@ class VirtualLifeEngineTest {
     val adapted = com.example.agent.GeminiModelResolver.adaptPayloadForModel("gemini-4-carbon", raw)
     assertTrue(!adapted.contains("\"temperature\""))
     assertTrue(adapted.contains("\"thinkingLevel\":\"LOW\""))
-    assertTrue(adapted.contains("\"maxOutputTokens\":2048"))
+    assertTrue(adapted.contains("\"maxOutputTokens\":8192"))
 
     val flashUntouched = com.example.agent.GeminiModelResolver.adaptPayloadForModel("gemini-3.8-flash", raw)
     assertEquals(raw, flashUntouched)
+  }
+
+  @Test
+  fun extractFirstJsonObjectHandlesMarkdownAndBraces() {
+    val messy = """
+      ```json
+      {"action": "tap", "comment_bn": "হয়েছে {ঠিক}"}
+      ```
+      extra trailing note {}
+    """.trimIndent()
+    assertEquals(
+      """{"action": "tap", "comment_bn": "হয়েছে {ঠিক}"}""",
+      com.example.agent.GeminiModelResolver.extractFirstJsonObject(messy),
+    )
   }
 }

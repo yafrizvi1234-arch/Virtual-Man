@@ -8,6 +8,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 data class GeminiHttpResponse(
   val code: Int,
   val body: String,
+  val modelId: String = "",
 )
 
 /**
@@ -32,15 +33,23 @@ object GeminiModelResolver {
     client: OkHttpClient,
     apiKey: String,
     payloadJson: String,
+  ): GeminiHttpResponse = postGenerateContent(client, apiKey) { modelId ->
+    adaptPayloadForModel(modelId, payloadJson)
+  }
+
+  fun postGenerateContent(
+    client: OkHttpClient,
+    apiKey: String,
+    payloadForModel: (modelId: String) -> String,
   ): GeminiHttpResponse {
-    val cleanKey = apiKey.trim()
+    val cleanKey = sanitizeApiKey(apiKey)
     val tried = linkedSetOf<String>()
     val candidates = listOf(activeModel) + DEFAULT_MODELS
 
     var lastResult = GeminiHttpResponse(code = 404, body = "")
     for (model in candidates) {
       if (!tried.add(model)) continue
-      lastResult = executeGenerate(client, cleanKey, model, payloadJson)
+      lastResult = executeWithAdaptiveRetry(client, cleanKey, model, payloadForModel(model))
       if (lastResult.code != 404) {
         if (lastResult.code in 200..299) {
           activeModel = model
@@ -52,12 +61,44 @@ object GeminiModelResolver {
     // Dynamic fallback: query available models for this API key if static IDs returned 404
     val discovered = discoverAvailableModel(client, cleanKey)
     if (discovered != null && tried.add(discovered)) {
-      lastResult = executeGenerate(client, cleanKey, discovered, payloadJson)
+      lastResult = executeWithAdaptiveRetry(client, cleanKey, discovered, payloadForModel(discovered))
       if (lastResult.code in 200..299) {
         activeModel = discovered
       }
     }
     return lastResult
+  }
+
+  fun postGenerateWithSpecificModel(
+    client: OkHttpClient,
+    apiKey: String,
+    modelId: String,
+    payloadJson: String,
+  ): GeminiHttpResponse {
+    val cleanKey = sanitizeApiKey(apiKey)
+    val res = executeWithAdaptiveRetry(client, cleanKey, modelId, payloadJson)
+    if (res.code in 200..299) {
+      activeModel = modelId
+    }
+    return res
+  }
+
+  private fun sanitizeApiKey(apiKey: String): String =
+    apiKey.replace(Regex("[\\s\\r\\n]+"), "")
+
+  private fun executeWithAdaptiveRetry(
+    client: OkHttpClient,
+    apiKey: String,
+    modelId: String,
+    payloadJson: String,
+  ): GeminiHttpResponse {
+    val first = executeGenerate(client, apiKey, modelId, payloadJson)
+    if (first.code == 400 && payloadJson.contains("\"thinkingConfig\"")) {
+      // Retry without thinkingConfig in case an endpoint/model rejects thinkingConfig fields
+      val stripped = stripThinkingConfig(payloadJson)
+      return executeGenerate(client, apiKey, modelId, stripped)
+    }
+    return first
   }
 
   private fun executeGenerate(
@@ -66,18 +107,18 @@ object GeminiModelResolver {
     modelId: String,
     payloadJson: String,
   ): GeminiHttpResponse {
-    val adaptedPayload = adaptPayloadForModel(modelId, payloadJson)
     val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
     val request = Request.Builder()
       .url(url)
       .addHeader("x-goog-api-key", apiKey)
       .addHeader("Content-Type", "application/json")
-      .post(adaptedPayload.toRequestBody(JSON_MEDIA_TYPE))
+      .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
       .build()
     client.newCall(request).execute().use { response ->
       return GeminiHttpResponse(
         code = response.code,
         body = response.body?.string().orEmpty(),
+        modelId = modelId,
       )
     }
   }
@@ -88,7 +129,7 @@ object GeminiModelResolver {
     var out = payloadJson
       .replace(Regex(""""(?:temperature|topP|topK)"\s*:\s*[-0-9.]+\s*,?\s*"""), "")
       .replace(Regex(""",\s*}"""), "}")
-    out = out.replace(Regex(""""maxOutputTokens"\s*:\s*\d+""")) { "\"maxOutputTokens\":2048" }
+    out = out.replace(Regex(""""maxOutputTokens"\s*:\s*\d+""")) { "\"maxOutputTokens\":8192" }
     if (!out.contains("\"thinkingConfig\"")) {
       out = out.replaceFirst(
         Regex(""""generationConfig"\s*:\s*\{"""),
@@ -97,6 +138,46 @@ object GeminiModelResolver {
       out = out.replace(Regex(""",\s*}"""), "}")
     }
     return out
+  }
+
+  private fun stripThinkingConfig(payloadJson: String): String =
+    payloadJson
+      .replace(Regex(""""thinkingConfig"\s*:\s*\{[^}]*\}\s*,?\s*"""), "")
+      .replace(Regex(""",\s*}"""), "}")
+
+  fun extractFirstJsonObject(rawText: String): String? {
+    val cleaned = rawText
+      .trim()
+      .removePrefix("```json")
+      .removePrefix("```")
+      .removeSuffix("```")
+      .trim()
+    val start = cleaned.indexOf('{')
+    if (start < 0) return null
+
+    var inString = false
+    var escaped = false
+    var depth = 0
+    for (i in start until cleaned.length) {
+      val c = cleaned[i]
+      if (escaped) {
+        escaped = false
+      } else if (c == '\\' && inString) {
+        escaped = true
+      } else if (c == '"') {
+        inString = !inString
+      } else if (!inString) {
+        if (c == '{') {
+          depth++
+        } else if (c == '}') {
+          depth--
+          if (depth == 0) {
+            return cleaned.substring(start, i + 1)
+          }
+        }
+      }
+    }
+    return null
   }
 
   private fun discoverAvailableModel(

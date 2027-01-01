@@ -27,7 +27,7 @@ class GeminiAgentClient {
 
   private val client = OkHttpClient.Builder()
     .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(45, TimeUnit.SECONDS)
+    .readTimeout(60, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
     .build()
 
@@ -44,33 +44,64 @@ class GeminiAgentClient {
       return@withContext GeminiResult.Failure("API কী পাওয়া যায়নি ভাই! আগে হোম স্ক্রিনে কী বসাও।")
     }
 
-    val payload = buildRequestJson(
-      userTask = userTask,
-      stepNumber = stepNumber,
-      maxSteps = maxSteps,
-      snapshot = snapshot,
-      installedApps = installedApps,
-      recentHistory = recentHistory,
-    )
-
     try {
-      val response = GeminiModelResolver.postGenerateContent(client, apiKey, payload.toString())
-      if (response.code !in 200..299) {
-        val friendlyError = when (response.code) {
-          400, 401, 403 -> "API কী ঠিক আছে তো ভাই? সার্ভার বলল অনুমতি মেলেনি (কোড ${response.code})।"
-          404 -> "এই API কী-তে কোনো Gemini মডেল পাওয়া যায়নি (কোড 404)।"
-          429 -> "একটু শ্বাস নিই! Gemini-এর লিমিট পার হয়েছে (কোড 429) — কিছুক্ষণ পরে চেষ্টা করো।"
-          in 500..599 -> "Gemini-এর সার্ভারে এখন একটু জ্যাম চলছে (কোড ${response.code})। আবার ট্রাই করো!"
-          else -> "ওহো! যোগাযোগে ঝামেলা হয়েছে (কোড ${response.code})।"
-        }
-        return@withContext GeminiResult.Failure(friendlyError)
+      var response = GeminiModelResolver.postGenerateContent(client, apiKey) { modelId ->
+        buildRequestJson(
+          userTask = userTask,
+          stepNumber = stepNumber,
+          maxSteps = maxSteps,
+          snapshot = snapshot,
+          installedApps = installedApps,
+          recentHistory = recentHistory,
+          forGemini4 = modelId.startsWith("gemini-4"),
+        ).toString()
       }
-      parseActionFromResponse(response.body)
+      if (response.code !in 200..299) {
+        return@withContext GeminiResult.Failure(mapHttpFailure(response.code))
+      }
+
+      val parsed = parseActionOrNull(response.body)
+      if (parsed != null) return@withContext parsed
+
+      // If Gemini 4 thinking/output produced empty or truncated JSON, retry cleanly once on gemini-3.8-flash
+      if (response.modelId.startsWith("gemini-4")) {
+        val fallbackPayload = buildRequestJson(
+          userTask = userTask,
+          stepNumber = stepNumber,
+          maxSteps = maxSteps,
+          snapshot = snapshot,
+          installedApps = installedApps,
+          recentHistory = recentHistory,
+          forGemini4 = false,
+        ).toString()
+        val retryResponse = GeminiModelResolver.postGenerateWithSpecificModel(
+          client = client,
+          apiKey = apiKey,
+          modelId = "gemini-3.8-flash",
+          payloadJson = fallbackPayload,
+        )
+        if (retryResponse.code in 200..299) {
+          val retryParsed = parseActionOrNull(retryResponse.body)
+          if (retryParsed != null) return@withContext retryParsed
+        } else if (retryResponse.code != 404) {
+          return@withContext GeminiResult.Failure(mapHttpFailure(retryResponse.code))
+        }
+      }
+
+      GeminiResult.Failure("উত্তরটা পড়া গেল না (${response.modelId.ifBlank { "gemini" }})। আরেকবার চেষ্টা করো!")
     } catch (e: IOException) {
       GeminiResult.Failure("ইন্টারনেট কানেকশনটা একটু চেক করো তো ভাই! Gemini-এর সাথে কথা বলা গেল না।")
     } catch (e: Exception) {
-      GeminiResult.Failure("উফ! উত্তরটা বুঝতে গিয়ে আমার মাথা ঘুরে গেল। আরেকবার চেষ্টা করো!")
+      GeminiResult.Failure("উফ! উত্তরটা বুঝতে গিয়ে ঝামেলা হলো (${e.javaClass.simpleName})। আরেকবার চেষ্টা করো!")
     }
+  }
+
+  private fun mapHttpFailure(code: Int): String = when (code) {
+    400, 401, 403 -> "API কী ঠিক আছে তো ভাই? সার্ভার বলল অনুমতি মেলেনি (কোড $code)।"
+    404 -> "এই API কী-তে কোনো Gemini মডেল পাওয়া যায়নি (কোড 404)।"
+    429 -> "একটু শ্বাস নিই! Gemini-এর লিমিট পার হয়েছে (কোড 429) — কিছুক্ষণ পরে চেষ্টা করো।"
+    in 500..599 -> "Gemini-এর সার্ভারে এখন একটু জ্যাম চলছে (কোড $code)। আবার ট্রাই করো!"
+    else -> "ওহো! যোগাযোগে ঝামেলা হয়েছে (কোড $code)।"
   }
 
   private fun buildRequestJson(
@@ -80,6 +111,7 @@ class GeminiAgentClient {
     snapshot: ScreenSnapshot,
     installedApps: List<InstalledAppSummary>,
     recentHistory: List<String>,
+    forGemini4: Boolean,
   ): JSONObject {
     val systemText = """
 You are "Virtual Man" (by Infinity Studio), a friendly, funny, witty Android assistant who speaks casual everyday Bengali (চলিত বাংলা).
@@ -183,24 +215,28 @@ Choose the single best NEXT action as JSON.
             .put("parts", userParts)
         ),
       )
-      put(
-        "generationConfig",
-        JSONObject()
-          .put("temperature", 0.3)
-          .put("responseMimeType", "application/json")
-          .put("maxOutputTokens", 512),
-      )
+      val genConfig = JSONObject().apply {
+        put("responseMimeType", "application/json")
+        if (forGemini4) {
+          put("maxOutputTokens", 8192)
+          put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW"))
+        } else {
+          put("temperature", 0.3)
+          put("maxOutputTokens", 1024)
+        }
+      }
+      put("generationConfig", genConfig)
     }
   }
 
-  private fun parseActionFromResponse(bodyString: String): GeminiResult {
-    val root = JSONObject(bodyString)
+  private fun parseActionOrNull(bodyString: String): GeminiResult? {
+    val root = runCatching { JSONObject(bodyString) }.getOrNull() ?: return null
     val candidates = root.optJSONArray("candidates")
       ?: return GeminiResult.Failure("Gemini আজকে একটু চুপচাপ! কোনো উত্তর পাওয়া যায়নি।")
     val first = candidates.optJSONObject(0)
       ?: return GeminiResult.Failure("Gemini-এর উত্তর খালি ছিল ভাই!")
     val parts = first.optJSONObject("content")?.optJSONArray("parts")
-      ?: return GeminiResult.Failure("উত্তরটা পড়া গেল না। আরেকবার চেষ্টা করো!")
+      ?: return null
 
     val rawText = buildString {
       for (i in 0 until parts.length()) {
@@ -210,21 +246,10 @@ Choose the single best NEXT action as JSON.
       }
     }.trim()
 
-    val cleanJsonText = rawText
-      .removePrefix("```json")
-      .removePrefix("```")
-      .removeSuffix("```")
-      .trim()
+    if (rawText.isBlank()) return null
 
-    val jsonCandidate = if (cleanJsonText.startsWith("{")) {
-      cleanJsonText
-    } else {
-      val start = cleanJsonText.indexOf('{')
-      val end = cleanJsonText.lastIndexOf('}')
-      if (start >= 0 && end > start) cleanJsonText.substring(start, end + 1) else cleanJsonText
-    }
-
-    val obj = JSONObject(jsonCandidate)
+    val jsonCandidate = GeminiModelResolver.extractFirstJsonObject(rawText) ?: return null
+    val obj = runCatching { JSONObject(jsonCandidate) }.getOrNull() ?: return null
     val actionType = AgentActionType.fromWire(obj.optString("action"))
 
     val action = AgentAction(
