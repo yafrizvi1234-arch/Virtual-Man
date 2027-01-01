@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="vm_secure_prefs.xml" />
+        <exclude domain="file" path="replays" />
+        <exclude domain="file" path="gallery" />
+        <exclude domain="file" path="chat_memory.json" />
+        <exclude domain="file" path="virtual_phone.json" />
+        <exclude domain="file" path="virtual_life.json" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="vm_secure_prefs.xml" />
+        <exclude domain="file" path="replays" />
+        <exclude domain="file" path="gallery" />
+        <exclude domain="file" path="chat_memory.json" />
+        <exclude domain="file" path="virtual_phone.json" />
+        <exclude domain="file" path="virtual_life.json" />
+    </device-transfer>
+</data-extraction-rules>

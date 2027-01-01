@@ -1,0 +1,135 @@
+package com.example
+
+import com.example.agent.VirtualLifeEngine
+import com.example.data.DailyActivity
+import com.example.data.FaceEmotion
+import com.example.data.HealthStatus
+import com.example.data.VirtualLifeCatalog
+import com.example.data.VirtualLifeState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VirtualLifeEngineTest {
+
+  @Test
+  fun cannotSpendBelowZero() {
+    val broke = VirtualLifeState(walletTaka = 20)
+    val panjabi = VirtualLifeCatalog.findItem("shirt_teal_panjabi")!!
+    val res = VirtualLifeEngine.buyAndUseItem(broke, panjabi)
+    assertEquals(20, res.state.walletTaka)
+    assertEquals("shirt_white", res.state.equippedShirtId)
+    assertTrue(res.highlightBn.orEmpty().contains("কম পড়েছে"))
+  }
+
+  @Test
+  fun workJobEarnsVirtualMoneyAndUpdatesLog() {
+    val start = VirtualLifeState(walletTaka = 100)
+    val job = VirtualLifeCatalog.jobs.first() // +120
+    val res = VirtualLifeEngine.workJob(start, job)
+    assertEquals(220, res.state.walletTaka)
+    assertEquals(120, res.state.totalEarned)
+    assertTrue(res.energyDelta < 0)
+  }
+
+  @Test
+  fun buyingShirtAndPantEquipsThemAndTracksWallet() {
+    val rich = VirtualLifeState(walletTaka = 800)
+    val shirt = VirtualLifeCatalog.findItem("shirt_blue_check")!! // 260
+    val pant = VirtualLifeCatalog.findItem("pant_formal_black")!! // 280
+    val afterShirt = VirtualLifeEngine.buyAndUseItem(rich, shirt).state
+    assertEquals(540, afterShirt.walletTaka)
+    assertEquals("shirt_blue_check", afterShirt.equippedShirtId)
+    assertTrue("shirt_blue_check" in afterShirt.ownedItemIds)
+
+    val afterPant = VirtualLifeEngine.buyAndUseItem(afterShirt, pant).state
+    assertEquals(260, afterPant.walletTaka)
+    assertEquals("pant_formal_black", afterPant.equippedPantId)
+    assertEquals(540, afterPant.totalSpent)
+  }
+
+  @Test
+  fun refusesTaskWhilePlayingThenCompliesAngrilyAfterScold() {
+    val playing = VirtualLifeState(
+      walletTaka = 100,
+      currentActivity = DailyActivity.PLAYING_CRICKET,
+    )
+    val job = VirtualLifeCatalog.jobs.first()
+
+    // First attempt while playing -> stubborn refusal!
+    val refused = VirtualLifeEngine.requestJob(playing, job)
+    assertTrue(refused.wasRefused)
+    assertEquals(job.id, refused.state.pendingRefusedJobId)
+    assertEquals(100, refused.state.walletTaka)
+
+    // After playful scold/bonk -> gets angry (clean Bengali, NO profanity) and reluctantly does the task!
+    val complied = VirtualLifeEngine.scoldOrBonk(refused.state)
+    assertEquals(FaceEmotion.ANGRY, complied.reactionEmotion)
+    assertTrue(complied.state.angerLevel >= 1)
+    assertNull(complied.state.pendingRefusedJobId)
+    assertTrue(complied.state.walletTaka > 100)
+    assertTrue(complied.highlightBn.orEmpty().contains("রেগে"))
+
+    // Apologizing calms Virtual Man back down
+    val calmed = VirtualLifeEngine.apologizeAndCalm(complied.state)
+    assertEquals(0, calmed.state.angerLevel)
+    assertEquals(FaceEmotion.HAPPY, calmed.reactionEmotion)
+  }
+
+  @Test
+  fun roomItemMedicineAndSavingsGoalWork() {
+    val state = VirtualLifeState(
+      walletTaka = 600,
+      health = 50,
+      healthStatus = HealthStatus.COLD,
+    )
+    val guitar = VirtualLifeCatalog.findItem("room_guitar")!! // 480
+    val withGuitar = VirtualLifeEngine.buyAndUseItem(state, guitar).state
+    assertTrue("room_guitar" in withGuitar.ownedItemIds)
+    assertEquals(120, withGuitar.walletTaka)
+
+    val med = VirtualLifeCatalog.findItem("med_fever_pill")!! // 60
+    val healed = VirtualLifeEngine.buyAndUseItem(withGuitar, med).state
+    assertEquals(HealthStatus.HEALTHY, healed.healthStatus)
+    assertTrue(healed.health > 50)
+
+    val saved = VirtualLifeEngine.saveTowardsGoal(healed, 50).state
+    assertTrue(saved.goal.savedTaka > state.goal.savedTaka)
+
+    val friend = VirtualLifeEngine.triggerFriendChat(saved).state
+    assertNotEquals(saved.friendUpdates.size, friend.friendUpdates.size)
+  }
+
+  @Test
+  fun autonomousLifeWorksWhenLowOnCashAndEatsWhenHungry() {
+    val now = 1_700_000_000_000L
+    val hungryBroke = VirtualLifeState(
+      walletTaka = 60,
+      hunger = 30,
+      isSleeping = false,
+      lastMealTimeMs = now - (5L * 3_600_000L),
+      lastAutoSimMs = now - (60L * 60_000L),
+    )
+    val res = VirtualLifeEngine.simulateAutonomousLife(hungryBroke, currentEnergy = 85, nowMs = now)
+    assertTrue(res.state.totalEarned > 0)
+    assertTrue(res.state.mealsEatenCount > 0)
+    assertTrue(res.state.hunger > 30)
+    assertTrue(res.state.walletTaka >= 0)
+  }
+
+  @Test
+  fun liveTickMakesAutonomousDecisionsWithoutUserInput() {
+    val start = VirtualLifeState(
+      walletTaka = 80,
+      hunger = 40,
+      isSleeping = false,
+    )
+    // Noon timestamp so he stays awake and decides for himself
+    val noonMs = 1_700_049_600_000L
+    val res = VirtualLifeEngine.liveTick(start, currentEnergy = 85, nowMs = noonMs)
+    assertTrue(res.highlightBn != null)
+    assertTrue(res.state.walletTaka >= 0)
+  }
+}

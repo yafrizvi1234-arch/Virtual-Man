@@ -1,0 +1,6 @@
+{
+  "name": "Virtual Man",
+  "description": "Infinity Studio-এর বাংলা ব্যক্তিগত Android সহকারী — স্ক্রিন পড়ে Gemini দিয়ে নিরাপদে কাজ করে এবং ভার্চুয়াল ফোনে রিপ্লে দেখায়।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

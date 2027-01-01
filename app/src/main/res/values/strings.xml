@@ -1,0 +1,98 @@
+<resources>
+    <string name="app_name">Virtual Man</string>
+    <string name="studio_name">Infinity Studio</string>
+    <string name="personal_use_badge">শুধু ব্যক্তিগত ব্যবহারের জন্য</string>
+
+    <string name="accessibility_service_label">Virtual Man সহকারী</string>
+    <string name="accessibility_service_description">শুধুমাত্র আপনার দেওয়া কাজ করার জন্য স্ক্রিন পড়ে এবং নিরাপদে ট্যাপ, টাইপ ও স্ক্রোল করে। ব্যাংকিং, পেমেন্ট, সেটিংস ও পাসওয়ার্ড স্ক্রিনে এটি কখনো কাজ করে না।</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">হোম</string>
+    <string name="nav_chat">আড্ডা</string>
+    <string name="nav_phone">ফোন</string>
+    <string name="nav_replay">রিপ্লে</string>
+    <string name="nav_safety">সুরক্ষা</string>
+
+    <!-- Home Screen -->
+    <string name="hero_subtitle">তোর মজার বাংলা ডিজিটাল বন্ধু! কাজ বল, আমি ট্যাপ-টুপ করে সেরে ফেলি!</string>
+    <string name="status_accessibility_on">অ্যাক্সেসিবিলিটি চালু</string>
+    <string name="status_accessibility_off">অ্যাক্সেসিবিলিটি বন্ধ</string>
+    <string name="status_overlay_on">ওভারলে চালু</string>
+    <string name="status_overlay_off">ওভারলে বন্ধ</string>
+
+    <string name="section_api_key">Gemini API কী</string>
+    <string name="api_key_placeholder">AIza... এখানে তোর কী বসা</string>
+    <string name="api_key_helper">শুধু তোর ফোনে এনক্রিপ্ট করে রাখা হয়, কোথাও পাঠানো হয় না।</string>
+    <string name="api_key_saved">কী নিরাপদে সেভ করা আছে</string>
+    <string name="btn_save_key">সেভ</string>
+    <string name="btn_clear_key">মুছুন</string>
+    <string name="cd_toggle_key_visibility">API কী দেখান বা লুকান</string>
+
+    <string name="section_task">আজকের কাজ কী?</string>
+    <string name="task_placeholder">যেমন: ইউটিউব খুলে বাংলা লো-ফাই গান সার্চ করো</string>
+    <string name="btn_start">শুরু করুন</string>
+    <string name="btn_stop">থামান</string>
+    <string name="btn_open_accessibility">অ্যাক্সেসিবিলিটি সেটিংস খুলুন</string>
+    <string name="btn_open_overlay">ওভারলে অনুমতি দিন</string>
+
+    <string name="quick_tasks_label">চটজলদি উদাহরণ</string>
+    <string name="quick_task_1">ইউটিউব খুলে মজার বাংলা ভিডিও সার্চ করো</string>
+    <string name="quick_task_2">নোট অ্যাপে নতুন নোট খুলে বাজারের লিস্ট লেখো</string>
+    <string name="quick_task_3">ক্যালকুলেটর খুলে ২৫০ গুণ ১২ হিসাব করো</string>
+
+    <string name="max_steps_info">সর্বোচ্চ ২৫ ধাপ • ঝুঁকিপূর্ণ কাজে আগে অনুমতি নেবে</string>
+    <string name="msg_enter_api_key">আরে ভাই, আগে Gemini API কী বসা! নাহলে আমার মাথা চলবে কীভাবে?</string>
+    <string name="msg_enter_task">কাজটা কী তা তো বলো! খালি স্টার্ট চাপলে আমি ঘুমিয়ে পড়ব।</string>
+    <string name="msg_enable_accessibility">আগে অ্যাক্সেসিবিলিটি সেটিংস থেকে Virtual Man চালু করে দাও!</string>
+    <string name="msg_enable_overlay">ওভারলে অনুমতি দাও যাতে কাজ করার সময় লাল বৃত্ত ও থামান বাটন দেখাতে পারি!</string>
+    <string name="msg_key_saved_toast">চমৎকার! API কী নিরাপদে সেভ হয়েছে।</string>
+    <string name="msg_key_cleared_toast">API কী মুছে ফেলা হয়েছে।</string>
+    <string name="msg_started_toast">চল শুরু করি! উপরে থামান বাটন সবসময় থাকছে।</string>
+
+    <!-- Overlay & Status -->
+    <string name="overlay_title">Virtual Man</string>
+    <string name="overlay_stop">থামান</string>
+    <string name="overlay_allow">হ্যাঁ, করো</string>
+    <string name="overlay_deny">না, থামাও</string>
+    <string name="overlay_resume">আমি দিয়েছি, এগিয়ে যাও</string>
+    <string name="overlay_permission_title">অনুমতি দরকার!</string>
+    <string name="overlay_paused_title">পজ করা হয়েছে — তোর পালা!</string>
+    <string name="overlay_blocked_title">নিরাপদ অঞ্চল!</string>
+
+    <!-- Replay Screen -->
+    <string name="replay_title">ভার্চুয়াল ফোন রিপ্লে</string>
+    <string name="replay_subtitle">প্রতিটি ধাপের স্ক্রিনশট ও লাল ট্যাপ বৃত্ত ভিডিওর মতো দেখ</string>
+    <string name="replay_empty_title">এখনও কোনো রিপ্লে নেই</string>
+    <string name="replay_empty_desc">হোম স্ক্রিন থেকে একটা কাজ চালাও — সব ধাপ এখানে ভার্চুয়াল ফোনে ভিডিওর মতো জমবে। সব স্ক্রিনশট শুধু এই ফোনেই থাকে!</string>
+    <string name="replay_sensitive_frame">সুরক্ষিত স্ক্রিন — গোপনীয়তার কারণে স্ক্রিনশট নেওয়া হয়নি</string>
+    <string name="replay_no_screenshot">এই ধাপে স্ক্রিনশট পাওয়া যায়নি</string>
+    <string name="replay_delete_session">রিপ্লে মুছুন</string>
+    <string name="replay_recent_sessions">আগের কাজগুলো</string>
+    <string name="cd_play_pause">রিপ্লে চালান বা থামান</string>
+    <string name="cd_prev_step">আগের ধাপ</string>
+    <string name="cd_next_step">পরের ধাপ</string>
+    <string name="cd_virtual_man_avatar">Virtual Man-এর ছবি</string>
+    <string name="cd_hero_banner">Virtual Man ব্যানার</string>
+    <string name="cd_empty_replay">খালি ভার্চুয়াল ফোন রিপ্লে ইলাস্ট্রেশন</string>
+
+    <!-- Safety Screen -->
+    <string name="safety_title">সুরক্ষা ও নিয়মকানুন</string>
+    <string name="safety_subtitle">Virtual Man যে ৫টি লোহার নিয়ম কখনো ভাঙে না</string>
+    <string name="safety_rule_1_title">ঝুঁকিপূর্ণ কাজে আগে অনুমতি</string>
+    <string name="safety_rule_1_desc">পাঠানো (Send), কল, ডিলিট, পোস্ট, কেনাকাটা বা লেবেলবিহীন বাটনে ট্যাপ করার আগে সবসময় তোর অনুমতি চাইবে।</string>
+    <string name="safety_rule_2_title">OTP, পাসওয়ার্ড ও পিনে হাত দেবে না</string>
+    <string name="safety_rule_2_desc">কোনো পাসওয়ার্ড, পিন বা OTP দেখলেই সাথে সাথে পজ হয়ে যাবে। ওটা শুধু তুই নিজেই দিবি।</string>
+    <string name="safety_rule_3_title">ব্যাংকিং ও সংবেদনশীল অ্যাপ নিষিদ্ধ</string>
+    <string name="safety_rule_3_desc">ব্যাংক, পেমেন্ট, ওয়ালেট (bKash/Nagad/Rocket), অথেনটিকেটর, সেটিংস ও অ্যাপ ইনস্টলার অ্যাপে কখনো ঢুকবে না বা পড়বে না।</string>
+    <string name="safety_rule_4_title">স্ক্রিনের লেখা অবিশ্বস্ত</string>
+    <string name="safety_rule_4_desc">কোনো অ্যাপ বা ওয়েবসাইটের ভেতরে লুকানো নির্দেশ কখনো মানবে না। শুধু তোর দেওয়া কাজই করবে।</string>
+    <string name="safety_rule_5_title">স্ক্রিনশট শুধু ফোনেই থাকে</string>
+    <string name="safety_rule_5_desc">সংবেদনশীল স্ক্রিনের কোনো স্ক্রিনশট নেয় না, আর নেওয়া স্ক্রিনশট ক্লাউড ব্যাকআপ ছাড়াই শুধু এই ফোনে সংরক্ষিত থাকে।</string>
+    <string name="safety_blocked_apps_title">ব্লক করা অ্যাপের ধরন</string>
+    <string name="safety_install_guide_title">ফোনে APK ইনস্টল করার সহজ উপায়</string>
+    <string name="safety_install_step_1">১. AI Studio থেকে APK ফাইলটি ডাউনলোড করে ফোনে নাও।</string>
+    <string name="safety_install_step_2">২. ফোনে APK ফাইলে ট্যাপ করলে যদি "অজানা উৎস" (Unknown Apps) সতর্কতা দেখায়, তাহলে "সেটিংস" খুলে "এই উৎস থেকে অনুমতি দিন" চালু করো।</string>
+    <string name="safety_install_step_3">৩. ইনস্টল শেষ হলে Virtual Man খোলো, Gemini API কী বসাও, আর অ্যাক্সেসিবিলিটি ও ওভারলে অনুমতি চালু করো।</string>
+    <string name="safety_install_step_4">৪. Android 13/14+ এ যদি অ্যাক্সেসিবিলিটি বন্ধ/ধূসর থাকে, তবে App Info-তে গিয়ে উপরের ৩-ডট মেনু থেকে "Allow restricted settings" চালু করো।</string>
+    <string name="safety_privacy_note">নির্মাতা: Infinity Studio • শুধু ব্যক্তিগত ব্যবহারের জন্য। নিজের API কী কখনো অন্য কারো সাথে শেয়ার কোরো না।</string>
+</resources>
