@@ -29,6 +29,9 @@ object GeminiModelResolver {
   @Volatile
   private var activeModel: String = DEFAULT_MODELS.first()
 
+  @Volatile
+  private var carbonCooldownUntilMs: Long = 0L
+
   fun postGenerateContent(
     client: OkHttpClient,
     apiKey: String,
@@ -44,30 +47,82 @@ object GeminiModelResolver {
   ): GeminiHttpResponse {
     val cleanKey = sanitizeApiKey(apiKey)
     val tried = linkedSetOf<String>()
-    val candidates = listOf(activeModel) + DEFAULT_MODELS
+    val now = System.currentTimeMillis()
+    val carbonInCooldown = now < carbonCooldownUntilMs
+
+    val orderedDefaults = if (carbonInCooldown) {
+      DEFAULT_MODELS.filterNot { it == "gemini-4-carbon" } + "gemini-4-carbon"
+    } else {
+      DEFAULT_MODELS
+    }
+    val candidates = buildList {
+      if (!carbonInCooldown || activeModel != "gemini-4-carbon") {
+        add(activeModel)
+      }
+      addAll(orderedDefaults)
+    }
 
     var lastResult = GeminiHttpResponse(code = 404, body = "")
+    var carbonRateLimited = false
+
     for (model in candidates) {
       if (!tried.add(model)) continue
       lastResult = executeWithAdaptiveRetry(client, cleanKey, model, payloadForModel(model))
-      if (lastResult.code != 404) {
-        if (lastResult.code in 200..299) {
-          activeModel = model
+      if (lastResult.code in 200..299) {
+        activeModel = model
+        if (model == "gemini-4-carbon") {
+          carbonCooldownUntilMs = 0L
+        } else if (carbonRateLimited) {
+          // Keep Carbon in cooldown for 5 minutes so every step doesn't burn a 429 request
+          carbonCooldownUntilMs = System.currentTimeMillis() + 5 * 60_000L
         }
+        return lastResult
+      }
+      if (model == "gemini-4-carbon" && lastResult.code == 429) {
+        carbonRateLimited = true
+      }
+      if (!shouldFallbackToNextModel(lastResult.code)) {
         return lastResult
       }
     }
 
-    // Dynamic fallback: query available models for this API key if static IDs returned 404
-    val discovered = discoverAvailableModel(client, cleanKey)
-    if (discovered != null && tried.add(discovered)) {
+    // Dynamic fallback: query available models for this API key if static IDs returned 404/429/5xx
+    val discoveredList = discoverAvailableModels(client, cleanKey)
+    for (discovered in discoveredList) {
+      if (!tried.add(discovered)) continue
       lastResult = executeWithAdaptiveRetry(client, cleanKey, discovered, payloadForModel(discovered))
       if (lastResult.code in 200..299) {
         activeModel = discovered
+        if (carbonRateLimited && discovered != "gemini-4-carbon") {
+          carbonCooldownUntilMs = System.currentTimeMillis() + 5 * 60_000L
+        }
+        return lastResult
+      }
+      if (!shouldFallbackToNextModel(lastResult.code)) {
+        return lastResult
       }
     }
+
+    // Brief backoff & single retry on the highest-quota Flash/Flash-Lite model if all models hit 429/503
+    if (lastResult.code == 429 || lastResult.code == 503) {
+      val backoffModel = (discoveredList + orderedDefaults)
+        .firstOrNull { it.contains("flash-lite") }
+        ?: (discoveredList + orderedDefaults).firstOrNull { it.contains("flash") }
+      if (backoffModel != null) {
+        runCatching { Thread.sleep(2200L) }
+        val retryRes = executeWithAdaptiveRetry(client, cleanKey, backoffModel, payloadForModel(backoffModel))
+        if (retryRes.code in 200..299) {
+          activeModel = backoffModel
+        }
+        return retryRes
+      }
+    }
+
     return lastResult
   }
+
+  private fun shouldFallbackToNextModel(code: Int): Boolean =
+    code == 404 || code == 429 || code in 500..599
 
   fun postGenerateWithSpecificModel(
     client: OkHttpClient,
@@ -81,6 +136,11 @@ object GeminiModelResolver {
       activeModel = modelId
     }
     return res
+  }
+
+  fun resetStateForTest() {
+    activeModel = DEFAULT_MODELS.first()
+    carbonCooldownUntilMs = 0L
   }
 
   private fun sanitizeApiKey(apiKey: String): String =
@@ -180,10 +240,10 @@ object GeminiModelResolver {
     return null
   }
 
-  private fun discoverAvailableModel(
+  private fun discoverAvailableModels(
     client: OkHttpClient,
     apiKey: String,
-  ): String? {
+  ): List<String> {
     val request = Request.Builder()
       .url("https://generativelanguage.googleapis.com/v1beta/models")
       .addHeader("x-goog-api-key", apiKey)
@@ -191,14 +251,17 @@ object GeminiModelResolver {
       .build()
     return runCatching {
       client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) return@use null
-        pickBestModelFromListJson(response.body?.string().orEmpty())
+        if (!response.isSuccessful) return@use emptyList()
+        pickBestModelsFromListJson(response.body?.string().orEmpty())
       }
-    }.getOrNull()
+    }.getOrDefault(emptyList())
   }
 
-  fun pickBestModelFromListJson(rawJson: String): String? {
-    val modelsArrayStart = Regex(""""models"\s*:\s*\[""").find(rawJson)?.range?.last?.plus(1) ?: return null
+  fun pickBestModelFromListJson(rawJson: String): String? =
+    pickBestModelsFromListJson(rawJson).firstOrNull()
+
+  fun pickBestModelsFromListJson(rawJson: String): List<String> {
+    val modelsArrayStart = Regex(""""models"\s*:\s*\[""").find(rawJson)?.range?.last?.plus(1) ?: return emptyList()
     val nameRegex = Regex(""""name"\s*:\s*"models/([^"]+)"""")
     val genRegex = Regex(""""supportedGenerationMethods"\s*:\s*\[[^\]]*"generateContent"[^\]]*]""", RegexOption.DOT_MATCHES_ALL)
 
@@ -246,10 +309,12 @@ object GeminiModelResolver {
       i++
     }
 
-    return valid.lastOrNull { it == "gemini-4-carbon" }
-      ?: valid.lastOrNull { it.startsWith("gemini-4") }
-      ?: valid.lastOrNull { it.contains("flash") && !it.contains("lite") }
-      ?: valid.lastOrNull { it.contains("flash") }
-      ?: valid.lastOrNull()
+    val ordered = linkedSetOf<String>()
+    valid.reversed().filter { it == "gemini-4-carbon" }.forEach { ordered.add(it) }
+    valid.reversed().filter { it.startsWith("gemini-4") }.forEach { ordered.add(it) }
+    valid.reversed().filter { it.contains("flash") && !it.contains("lite") }.forEach { ordered.add(it) }
+    valid.reversed().filter { it.contains("flash") }.forEach { ordered.add(it) }
+    valid.reversed().forEach { ordered.add(it) }
+    return ordered.toList()
   }
 }

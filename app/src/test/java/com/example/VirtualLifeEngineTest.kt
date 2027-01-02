@@ -183,4 +183,41 @@ class VirtualLifeEngineTest {
       com.example.agent.GeminiModelResolver.extractFirstJsonObject(messy),
     )
   }
+
+  @Test
+  fun postGenerateContentFallsBackFrom429CarbonToFlash() {
+    com.example.agent.GeminiModelResolver.resetStateForTest()
+    val calledModels = mutableListOf<String>()
+    val client = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val url = chain.request().url.toString()
+        val model = url.substringAfter("/models/").substringBefore(":generateContent")
+        calledModels.add(model)
+        val (code, body) = if (model == "gemini-4-carbon") {
+          429 to """{"error":{"code":429,"message":"Quota exceeded"}}"""
+        } else {
+          200 to """{"candidates":[{"content":{"parts":[{"text":"{}"}]}}]}"""
+        }
+        okhttp3.Response.Builder()
+          .request(chain.request())
+          .protocol(okhttp3.Protocol.HTTP_1_1)
+          .code(code)
+          .message(if (code == 200) "OK" else "Too Many Requests")
+          .body(okhttp3.ResponseBody.create(null, body))
+          .build()
+      }
+      .build()
+
+    val first = com.example.agent.GeminiModelResolver.postGenerateContent(client, "test-key") { "{}" }
+    assertEquals(200, first.code)
+    assertEquals("gemini-3.8-flash", first.modelId)
+    assertEquals(listOf("gemini-4-carbon", "gemini-3.8-flash"), calledModels)
+
+    // Subsequent call during cooldown skips 429 Carbon and goes straight to gemini-3.8-flash
+    calledModels.clear()
+    val second = com.example.agent.GeminiModelResolver.postGenerateContent(client, "test-key") { "{}" }
+    assertEquals(200, second.code)
+    assertEquals(listOf("gemini-3.8-flash"), calledModels)
+    com.example.agent.GeminiModelResolver.resetStateForTest()
+  }
 }
