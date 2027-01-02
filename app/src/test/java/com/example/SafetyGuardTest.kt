@@ -51,6 +51,12 @@ class SafetyGuardTest {
     val tapAction = AgentAction(type = AgentActionType.TAP, nodeIndex = 0, targetLabel = "")
     assertTrue(SafetyGuard.evaluateActionRisk(tapAction, unlabeled).requiresPermission)
 
+    val blindTap = AgentAction(type = AgentActionType.TAP, nodeIndex = null, normalizedX = 0.5f, normalizedY = 0.5f, targetLabel = "")
+    assertTrue(SafetyGuard.evaluateActionRisk(blindTap, null).requiresPermission)
+
+    val visualLabeledTap = AgentAction(type = AgentActionType.TAP, nodeIndex = null, normalizedX = 0.5f, normalizedY = 0.5f, targetLabel = "YouTube")
+    assertFalse(SafetyGuard.evaluateActionRisk(visualLabeledTap, null).requiresPermission)
+
     val safeButton = fakeElement(text = "Search", desc = "")
     val safeTap = AgentAction(type = AgentActionType.TAP, nodeIndex = 0, targetLabel = "Search")
     assertFalse(SafetyGuard.evaluateActionRisk(safeTap, safeButton).requiresPermission)

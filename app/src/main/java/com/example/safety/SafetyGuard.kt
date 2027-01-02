@@ -267,7 +267,9 @@ object SafetyGuard {
     }
 
     // 3. Check unlabeled button rule
-    val isUnlabeled = action.isUnlabeled || targetElement == null || targetElement.isUnlabeled
+    val noReadableLabel = action.targetLabel.isBlank() && (targetElement == null || targetElement.isUnlabeled)
+    val nodeIsUnlabeled = targetElement != null && targetElement.isUnlabeled && action.targetLabel.isBlank()
+    val isUnlabeled = action.isUnlabeled || noReadableLabel || nodeIsUnlabeled
     if (isUnlabeled) {
       return RiskAssessment(
         requiresPermission = true,

@@ -58,6 +58,7 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
   private var userPauseDeferred: CompletableDeferred<Boolean>? = null
 
   private val nodeRefsByIndex = mutableMapOf<Int, AccessibilityNodeInfo>()
+  private val lastCollectedElements = mutableListOf<ScreenElement>()
 
   override fun onServiceConnected() {
     super.onServiceConnected()
@@ -472,7 +473,12 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
             recentHistory.add(
               "Step $step: ${action.type.wireValue} target='${action.targetLabel}' ok=$didSucceed"
             )
-            delay(if (action.type == AgentActionType.OPEN_APP) 1500L else 950L)
+            val stepPauseMs = when (action.type) {
+              AgentActionType.OPEN_APP -> 1600L
+              AgentActionType.SCROLL -> 1100L
+              else -> 950L
+            }
+            delay(stepPauseMs)
           }
         }
       }
@@ -581,6 +587,8 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
 
     val collected = mutableListOf<ScreenElement>()
     collectElements(root, collected, w, h)
+    lastCollectedElements.clear()
+    lastCollectedElements.addAll(collected)
 
     val isOwnApp = pkg == packageName
     val sensitiveCheck = if (isOwnApp && taskInsideOurAppAllowed) {
@@ -607,7 +615,7 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
     screenW: Int,
     screenH: Int,
   ) {
-    if (node == null || out.size >= 70) return
+    if (node == null || out.size >= MAX_COLLECTED_ELEMENTS) return
     val bounds = Rect()
     node.getBoundsInScreen(bounds)
     val visibleOnScreen =
@@ -617,8 +625,16 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
 
     val isSensitiveField = SafetyGuard.isPasswordOrOtpNode(node)
     // Safety Rule 2: NEVER read text inside password/OTP/PIN fields!
-    val safeText = if (isSensitiveField) "" else node.text?.toString()?.trim().orEmpty()
+    val ownText = if (isSensitiveField) "" else node.text?.toString()?.trim().orEmpty()
     val safeDesc = if (isSensitiveField) "" else node.contentDescription?.toString()?.trim().orEmpty()
+    val safeText = if (ownText.isNotEmpty()) {
+      ownText
+    } else if (!isSensitiveField && safeDesc.isEmpty() && (node.isClickable || node.isEditable)) {
+      // Launcher icons & card buttons often put the label in a child TextView; bubble it up!
+      collectDescendantLabel(node)
+    } else {
+      ""
+    }
 
     val isInteractive = node.isClickable || node.isEditable || node.isScrollable
     if (visibleOnScreen && (isInteractive || safeText.isNotEmpty() || safeDesc.isNotEmpty() || isSensitiveField)) {
@@ -645,9 +661,29 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
     }
 
     for (i in 0 until node.childCount) {
-      if (out.size >= 70) break
+      if (out.size >= MAX_COLLECTED_ELEMENTS) break
       collectElements(node.getChild(i), out, screenW, screenH)
     }
+  }
+
+  private fun collectDescendantLabel(node: AccessibilityNodeInfo, depth: Int = 0): String {
+    if (depth > 3) return ""
+    val parts = mutableListOf<String>()
+    for (i in 0 until node.childCount) {
+      val child = node.getChild(i) ?: continue
+      if (SafetyGuard.isPasswordOrOtpNode(child)) continue
+      val t = child.text?.toString()?.trim().orEmpty()
+      val d = child.contentDescription?.toString()?.trim().orEmpty()
+      val chosen = t.ifEmpty { d }
+      if (chosen.isNotEmpty()) {
+        parts.add(chosen)
+      } else {
+        val nested = collectDescendantLabel(child, depth + 1)
+        if (nested.isNotEmpty()) parts.add(nested)
+      }
+      if (parts.joinToString(" ").length >= 60) break
+    }
+    return parts.joinToString(" ").trim().take(70)
   }
 
   private suspend fun captureScreenshotJpeg(): ByteArray? {
@@ -722,7 +758,20 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
     screenW: Int,
     screenH: Int,
   ): ResolvedCoords {
+    val nx = action.normalizedX
+    val ny = action.normalizedY
     if (targetElement != null) {
+      val elWidth = targetElement.right - targetElement.left
+      val elHeight = targetElement.bottom - targetElement.top
+      // If Gemini pointed at a huge container node AND gave visual coordinates, use visual coordinates!
+      if (nx != null && ny != null && elWidth > screenW * 0.72f && elHeight > screenH * 0.42f) {
+        return ResolvedCoords(
+          px = nx * screenW,
+          py = ny * screenH,
+          normX = nx,
+          normY = ny,
+        )
+      }
       val cx = targetElement.centerX.toFloat()
       val cy = targetElement.centerY.toFloat()
       return ResolvedCoords(
@@ -732,15 +781,42 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
         normY = (cy / screenH).coerceIn(0f, 1f),
       )
     }
-    if (action.normalizedX != null && action.normalizedY != null) {
+    if (nx != null && ny != null) {
       return ResolvedCoords(
-        px = action.normalizedX * screenW,
-        py = action.normalizedY * screenH,
-        normX = action.normalizedX,
-        normY = action.normalizedY,
+        px = nx * screenW,
+        py = ny * screenH,
+        normX = nx,
+        normY = ny,
       )
     }
+    // Last-resort label lookup on visible elements if neither nodeIndex nor coordinates were supplied
+    val labelHint = action.targetLabel.trim()
+    if (labelHint.isNotEmpty()) {
+      val matched = findBestMatchingElement(labelHint)
+      if (matched != null) {
+        val cx = matched.centerX.toFloat()
+        val cy = matched.centerY.toFloat()
+        return ResolvedCoords(
+          px = cx,
+          py = cy,
+          normX = (cx / screenW).coerceIn(0f, 1f),
+          normY = (cy / screenH).coerceIn(0f, 1f),
+        )
+      }
+    }
     return ResolvedCoords(null, null, null, null)
+  }
+
+  private fun findBestMatchingElement(hint: String): ScreenElement? {
+    val cleanHint = hint.trim()
+    if (cleanHint.isEmpty()) return null
+    return lastCollectedElements.firstOrNull { el ->
+      !el.isSensitiveField && el.isClickable && el.displayLabel.equals(cleanHint, ignoreCase = true)
+    } ?: lastCollectedElements.firstOrNull { el ->
+      !el.isSensitiveField && el.displayLabel.equals(cleanHint, ignoreCase = true)
+    } ?: lastCollectedElements.firstOrNull { el ->
+      !el.isSensitiveField && el.displayLabel.contains(cleanHint, ignoreCase = true)
+    }
   }
 
   private suspend fun executeAction(
@@ -751,12 +827,27 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
     installedApps: List<InstalledAppSummary>,
   ): Boolean {
     return when (action.type) {
-      AgentActionType.OPEN_APP -> launchAppSafely(action, installedApps)
+      AgentActionType.OPEN_APP -> {
+        if (launchAppSafely(action, installedApps)) {
+          true
+        } else {
+          // If package launch fails, try tapping matching visible icon on current screen!
+          val fallbackName = action.appName?.takeIf { it.isNotBlank() && it != "null" }
+            ?: action.targetLabel
+          val visibleIcon = findBestMatchingElement(fallbackName)
+          if (visibleIcon != null) {
+            tapCoordinatesSafely(visibleIcon, visibleIcon.centerX.toFloat(), visibleIcon.centerY.toFloat())
+          } else {
+            false
+          }
+        }
+      }
       AgentActionType.TAP -> {
-        if (px != null && py != null) {
-          tapIndicator?.showTapAt(px, py)
-          delay(140L)
-          performTapGesture(px, py)
+        val resolvedEl = targetElement ?: findBestMatchingElement(action.targetLabel)
+        val tapX = px ?: resolvedEl?.centerX?.toFloat()
+        val tapY = py ?: resolvedEl?.centerY?.toFloat()
+        if (tapX != null && tapY != null) {
+          tapCoordinatesSafely(resolvedEl, tapX, tapY)
         } else {
           false
         }
@@ -767,13 +858,12 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
         val node = targetElement?.let { nodeRefsByIndex[it.index] }
         if (node != null && SafetyGuard.isPasswordOrOtpNode(node)) return false
         if (px != null && py != null) {
-          tapIndicator?.showTapAt(px, py)
-          delay(120L)
-          performTapGesture(px, py)
+          tapCoordinatesSafely(targetElement, px, py)
           delay(180L)
         }
         val targetNode = node ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (targetNode != null && !SafetyGuard.isPasswordOrOtpNode(targetNode)) {
+          targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
           val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
           }
@@ -782,36 +872,83 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
           false
         }
       }
-      AgentActionType.SCROLL -> performScrollGesture(action.scrollDirection ?: "down")
+      AgentActionType.SCROLL -> performScrollGesture(action.scrollDirection ?: "down", targetElement)
       AgentActionType.BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
       AgentActionType.DONE, AgentActionType.PAUSE_FOR_USER -> true
     }
+  }
+
+  private suspend fun tapCoordinatesSafely(
+    targetElement: ScreenElement?,
+    px: Float,
+    py: Float,
+  ): Boolean {
+    overlayController?.setTemporarilyHidden(true)
+    return try {
+      delay(45L)
+      tapIndicator?.showTapAt(px, py)
+      delay(110L)
+      val gestureOk = performTapGesture(px, py)
+      if (gestureOk) {
+        true
+      } else {
+        performNodeClickFallback(targetElement)
+      }
+    } finally {
+      overlayController?.setTemporarilyHidden(false)
+    }
+  }
+
+  private fun performNodeClickFallback(targetElement: ScreenElement?): Boolean {
+    var node = targetElement?.let { nodeRefsByIndex[it.index] } ?: return false
+    repeat(4) {
+      if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        return true
+      }
+      node = node.parent ?: return false
+    }
+    return false
   }
 
   private fun launchAppSafely(
     action: AgentAction,
     installedApps: List<InstalledAppSummary>,
   ): Boolean {
-    val desiredPkg = action.packageName?.trim().orEmpty()
-    val desiredName = action.appName?.trim().orEmpty()
+    val desiredPkg = action.packageName?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }.orEmpty()
+    val desiredName = action.appName?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+      ?: action.targetLabel.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }.orEmpty()
 
-    val resolvedPkg = when {
-      desiredPkg.isNotEmpty() -> desiredPkg
-      desiredName.isNotEmpty() -> installedApps.firstOrNull {
-        it.label.contains(desiredName, ignoreCase = true) ||
-          it.packageName.contains(desiredName, ignoreCase = true)
-      }?.packageName.orEmpty()
-      else -> ""
+    fun tryLaunchPackage(pkg: String): Boolean {
+      if (pkg.isBlank()) return false
+      if (SafetyGuard.isBlockedPackage(pkg, resolveAppLabel(pkg))) return false
+      val launchIntent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
+      launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+      return runCatching {
+        startActivity(launchIntent)
+        true
+      }.getOrDefault(false)
     }
-    if (resolvedPkg.isEmpty()) return false
-    if (SafetyGuard.isBlockedPackage(resolvedPkg, resolveAppLabel(resolvedPkg))) return false
 
-    val launchIntent = packageManager.getLaunchIntentForPackage(resolvedPkg) ?: return false
-    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    return runCatching {
-      startActivity(launchIntent)
-      true
-    }.getOrDefault(false)
+    if (desiredPkg.isNotEmpty() && tryLaunchPackage(desiredPkg)) {
+      return true
+    }
+
+    val normalize: (String) -> String = { raw ->
+      raw.lowercase().replace(Regex("[^a-z0-9\\u0980-\\u09FF]"), "")
+    }
+    val query = desiredName.ifEmpty { desiredPkg }
+    val normQuery = normalize(query)
+    if (normQuery.isNotEmpty()) {
+      val matched = installedApps.firstOrNull { normalize(it.label) == normQuery }
+        ?: installedApps.firstOrNull { normalize(it.label).startsWith(normQuery) }
+        ?: installedApps.firstOrNull {
+          normalize(it.label).contains(normQuery) || normalize(it.packageName).contains(normQuery)
+        }
+      if (matched != null && tryLaunchPackage(matched.packageName)) {
+        return true
+      }
+    }
+    return false
   }
 
   private suspend fun performTapGesture(x: Float, y: Float): Boolean =
@@ -835,38 +972,75 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
       if (!dispatched && cont.isActive) cont.resume(false)
     }
 
-  private suspend fun performScrollGesture(direction: String): Boolean {
+  private suspend fun performScrollGesture(
+    direction: String,
+    targetElement: ScreenElement?,
+  ): Boolean {
     val m = resources.displayMetrics
     val w = m.widthPixels.toFloat()
     val h = m.heightPixels.toFloat()
-    val (sx, sy, ex, ey) = when (direction.lowercase()) {
-      "up" -> floatArrayOf(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f)
-      "left" -> floatArrayOf(w * 0.80f, h * 0.52f, w * 0.20f, h * 0.52f)
-      "right" -> floatArrayOf(w * 0.20f, h * 0.52f, w * 0.80f, h * 0.52f)
-      else -> floatArrayOf(w * 0.5f, h * 0.76f, w * 0.5f, h * 0.28f) // down
-    }
-    return suspendCancellableCoroutine { cont ->
-      val path = Path().apply {
-        moveTo(sx, sy)
-        lineTo(ex, ey)
-      }
-      val stroke = GestureDescription.StrokeDescription(path, 0L, 380L)
-      val gesture = GestureDescription.Builder().addStroke(stroke).build()
-      val dispatched = dispatchGesture(
-        gesture,
-        object : GestureResultCallback() {
-          override fun onCompleted(gestureDescription: GestureDescription?) {
-            if (cont.isActive) cont.resume(true)
-          }
 
-          override fun onCancelled(gestureDescription: GestureDescription?) {
-            if (cont.isActive) cont.resume(false)
-          }
-        },
-        null,
-      )
-      if (!dispatched && cont.isActive) cont.resume(false)
+    // Prefer the largest visible scrollable container so swipes hit scrollable area, not fixed docks/bars
+    val scrollBox = targetElement?.takeIf { it.isScrollable }
+      ?: lastCollectedElements
+        .filter { it.isScrollable && (it.right - it.left) > w * 0.30f && (it.bottom - it.top) > h * 0.22f }
+        .maxByOrNull { (it.right - it.left) * (it.bottom - it.top) }
+
+    val boxLeft = scrollBox?.left?.toFloat()?.coerceAtLeast(w * 0.08f) ?: (w * 0.12f)
+    val boxRight = scrollBox?.right?.toFloat()?.coerceAtMost(w * 0.92f) ?: (w * 0.88f)
+    val boxTop = scrollBox?.top?.toFloat()?.coerceAtLeast(h * 0.18f) ?: (h * 0.22f)
+    val boxBottom = scrollBox?.bottom?.toFloat()?.coerceAtMost(h * 0.80f) ?: (h * 0.76f)
+
+    val centerX = (boxLeft + boxRight) * 0.5f
+    val centerY = (boxTop + boxBottom) * 0.5f
+    val spanY = (boxBottom - boxTop).coerceAtLeast(h * 0.35f)
+    val spanX = (boxRight - boxLeft).coerceAtLeast(w * 0.50f)
+
+    // Note: scrolling "down" swipes finger UP; scrolling "right" (to next page) swipes finger RIGHT-TO-LEFT!
+    val (sx, sy, ex, ey) = when (direction.lowercase()) {
+      "up" -> floatArrayOf(centerX, boxTop + spanY * 0.18f, centerX, boxBottom - spanY * 0.15f)
+      "right" -> floatArrayOf(boxRight - spanX * 0.12f, centerY, boxLeft + spanX * 0.12f, centerY)
+      "left" -> floatArrayOf(boxLeft + spanX * 0.12f, centerY, boxRight - spanX * 0.12f, centerY)
+      else -> floatArrayOf(centerX, boxBottom - spanY * 0.15f, centerX, boxTop + spanY * 0.18f) // down
     }
+
+    overlayController?.setTemporarilyHidden(true)
+    val gestureOk = try {
+      delay(45L)
+      suspendCancellableCoroutine { cont ->
+        val path = Path().apply {
+          moveTo(sx, sy)
+          lineTo(ex, ey)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 420L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val dispatched = dispatchGesture(
+          gesture,
+          object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+              if (cont.isActive) cont.resume(true)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+              if (cont.isActive) cont.resume(false)
+            }
+          },
+          null,
+        )
+        if (!dispatched && cont.isActive) cont.resume(false)
+      }
+    } finally {
+      overlayController?.setTemporarilyHidden(false)
+    }
+
+    if (gestureOk) return true
+
+    val scrollNode = scrollBox?.let { nodeRefsByIndex[it.index] } ?: return false
+    val actionId = when (direction.lowercase()) {
+      "up", "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+      else -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+    }
+    return scrollNode.performAction(actionId)
   }
 
   private fun loadNonBlockedInstalledApps(): List<InstalledAppSummary> {
@@ -923,5 +1097,6 @@ class VirtualManAccessibilityService : AccessibilityService(), AgentServiceBridg
 
   companion object {
     private const val MAX_STEPS = 25
+    private const val MAX_COLLECTED_ELEMENTS = 140
   }
 }

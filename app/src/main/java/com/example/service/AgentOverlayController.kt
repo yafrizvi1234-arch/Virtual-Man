@@ -112,7 +112,17 @@ class AgentOverlayController(
 
   fun setTemporarilyHidden(hidden: Boolean) {
     mainHandler.post {
-      rootView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+      val view = rootView ?: return@post
+      val lp = layoutParams
+      if (lp != null) {
+        if (hidden) {
+          lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+          lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        runCatching { windowManager.updateViewLayout(view, lp) }
+      }
+      view.visibility = if (hidden) View.GONE else View.VISIBLE
     }
   }
 
@@ -290,7 +300,8 @@ class AgentOverlayController(
       WindowManager.LayoutParams.WRAP_CONTENT,
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
